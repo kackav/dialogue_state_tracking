@@ -285,7 +285,7 @@ def main():
             train_text_ontology = data.build_ontology(dset_train_t,  args.ontology_config)
         else:
             train_text_ontology = None
-        train_text_data = data.TextDialogDatasetHF(dset_train_t, tokenizer, bos_token, ontology=train_text_ontology)
+        train_text_data = data.TextDialogDatasetHF(dset_train_t, tokenizer, bos_token, ontology=train_text_ontology, augment_config=args.augment_config if args.augment else None)
         
     val_subsets = {}
     for k, v in dset_valid.items():
@@ -612,6 +612,7 @@ def main():
                         hyp = z.argmax(dim=-1)
                         hyp = [h[:l] for l, h in zip(val_x["input_len"], hyp)]
                         hyp = [tokenizer.decode(h, skip_special_tokens=True) for h in hyp]
+                        
                         batch_metrics = compute_metrics.compute_dst_training_metrics(ref, hyp)
                         all_transcriptions += batch_metrics["hyp_labels"]
                         all_references += batch_metrics["ref_labels"]
@@ -723,7 +724,7 @@ def main():
             yaml.dump(model_config, open(os.path.join(args.output_dir, "model_config.yaml"), 'w'))
             if args.use_ontology:
                 shutil.copy(args.ontology_config, os.path.join(args.output_dir, "ontology_config.yaml"))
-            if args.augment:
+            if args.augment and args.augment_config:
                 shutil.copy(args.augment_config, os.path.join(args.output_dir, "augment_config.yaml"))
             yaml.dump(all_transcriptions, open(os.path.join(args.output_dir, f'checkpoint_{j}', 'transcriptions.yaml'), 'w'))
             yaml.dump(all_references, open(os.path.join(args.output_dir,  f'checkpoint_{j}', 'ref.yaml'), 'w'))

@@ -60,11 +60,13 @@ def _string_to_int(n_of_samples):
 def _sk(x):
     return (type(x).__name__, str(x))
 
+
 def build_ontology(data, ontology_config=None):
     """data: a HF dataset or a dict {name: dataset}. Reads only the 'text' column (no audio decoding)."""
     domains_ontology = set()
     keys_ontology = {}
     values_ontology = {}
+    values_by_domain = {}
     default_cfg = {"slot_values": {"n_of_samples":10, "ground_truth":True, "additionals" : 3}, "slot_keys": {"n_of_samples":10, "ground_truth":True, "additionals" : 3},"domains": {"n_of_samples":0, "ground_truth":True, "additionals" : 3},"sampling":"fixed"}
     ontology_config = yaml.load(open(ontology_config, 'r'), Loader=yaml.FullLoader) if ontology_config else default_cfg
     int_n_of_domains_to_sample = _string_to_int(ontology_config["domains"]["n_of_samples"])
@@ -83,10 +85,12 @@ def build_ontology(data, ontology_config=None):
                     if int_n_of_keys_to_sample > 0:
                         keys_ontology.setdefault(dom, set()).add(slot_key)
 
-                    if int_n_of_values_to_sample > 0:    
+                    if int_n_of_values_to_sample > 0:
                         values_ontology.setdefault(slot_key, set()).add(_as_hashable(slot_value))
-                    
-    return {'values': values_ontology, 'keys': keys_ontology, 'cfg': ontology_config}
+
+                    values_by_domain.setdefault(dom, {}).setdefault(slot_key, set()).add(_as_hashable(slot_value))
+
+    return {'values': values_ontology, 'keys': keys_ontology, 'cfg': ontology_config, 'values_by_domain' : values_by_domain}
 
 
 def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontology_config, rng=None):
@@ -347,10 +351,10 @@ class DialogDatasetHF(torch.utils.data.Dataset):
         if self.use_ontology:
             rng = random.Random(f"{key}-{idx}") if self.ontology_cfg['sampling'] == 'fixed' else None
             context = get_context_with_ontology(context, slots, self.val_ontology, self.slot_ontology, self.ontology_cfg, rng=rng)
-            text = {"label": pre_text,
-                "domains": domains,
-                "slots": slots,
-                }
+        text = {"label": pre_text,
+            "domains": domains,
+            "slots": slots,
+            }
         text = json.dumps(text)
         
         inp = text
@@ -439,16 +443,15 @@ class TextDialogDatasetHF(torch.utils.data.Dataset):
             self.use_ontology = True
             self.val_ontology = ontology['values']
             self.slot_ontology = ontology['keys']
-        
-        if augment_config:
-            default_cfg = {"names": True, "numbers": True, "categorical": False}
-            augment_config = yaml.load(open(augment_config, 'r'), Loader=yaml.FullLoader) if os.path.isfile(augment_config) else default_cfg
-            self.Augment = augment_text(augment_config, ontology)
-            self.augment_func = self.Augment.augment_turn
-
             # self.dom_ontology = ontology['domains']
         else:
             self.use_ontology=False
+        if augment_config:
+            default_cfg = {'numbers': {'do_augment': True, 'keys': 'any'}, 'names': {'do_augment': True, 'keys': 'any', 'ontology_path': ''}, 'categorical': {'do_augment': True, 'keys': 'any'}, 'sampling': 'fixed'}
+            augment_config = yaml.load(open(augment_config, 'r'), Loader=yaml.FullLoader) if os.path.isfile(augment_config) else default_cfg
+            self.Augment = augment_text.Augmentation(augment_config, ontology, data)
+            self.augment_func = self.Augment.augment_turn
+            
     def __len__(self):
         return sum(list(self.data_lengths.values()))
 
@@ -481,8 +484,14 @@ class TextDialogDatasetHF(torch.utils.data.Dataset):
 
         data_key = self.data[key][idx]
         text = data_key['text']
-
         text_decoded = json.loads(text)
+        
+        context = data_key['context']
+        context = "\n".join(context.split("\n")[-self.max_context_turns:])
+        rng = random.Random(f"{key}-{idx}")
+        if self.augment_func is not None:
+            text_decoded, context, _ = self.augment_func(text_decoded, context, data_key, rng)
+        
         pre_text = text_decoded['label']
         slots = text_decoded['slots']
         domains = text_decoded['domains']
@@ -505,12 +514,14 @@ class TextDialogDatasetHF(torch.utils.data.Dataset):
         encoded_lab = encoded_lab + [self.tokenizer.eos_token_id]
         if len(encoded_lab) > 512:
             encoded_lab = encoded_lab[:512]
-            
-        context = data_key['context']
-        context = "\n".join(context.split("\n")[-self.max_context_turns:])
+
         if self.use_ontology:
-            context = get_context_with_ontology(context, slots, domains, self.val_ontology, self.slot_ontology)
-                
+            rng = random.Random(f"{key}-{idx}") if self.ontology_cfg['sampling'] == 'fixed' else None
+            context = get_context_with_ontology(context, slots, self.val_ontology, self.slot_ontology, self.ontology_cfg, rng=rng)
+            text = {"label": pre_text,
+                "domains": domains,
+                "slots": slots,
+                }    
         encoded_context = self.tokenizer.encode(context, add_special_tokens = False)
         encoded_pre_text = self.tokenizer.encode(pre_text, add_special_tokens = False)
     
@@ -525,7 +536,7 @@ class TextDialogDatasetHF(torch.utils.data.Dataset):
         # if self.printing:
         #     print("TEXT TRANS", text_str_normalized)
         #     print("CONTEXT_TRANS", context)
-        self.printing = False
+        # self.printing = False
         
         return {
                 "context_trans" : context,
@@ -534,7 +545,7 @@ class TextDialogDatasetHF(torch.utils.data.Dataset):
                 "pre_text_trans" : pre_text,
                 "pre_text" : encoded_pre_text,
                 "pre_text_len" : len(encoded_pre_text),
-                "text_trans" : str(text['label']),
+                "text_trans" : text,
                 "input_ids" : encoded_inp,
                 "input_len" : len(encoded_inp),
                 "labels" : encoded_lab,
@@ -914,10 +925,18 @@ def collate_all_dialog_text(batch_s, batch_t, tokenizer=None):
     context = torch.nn.utils.rnn.pad_sequence(context, batch_first=True, padding_value=tokenizer.pad_token_id if tokenizer is not None else 0)
     pre_text = torch.nn.utils.rnn.pad_sequence(pre_text, batch_first=True, padding_value=tokenizer.pad_token_id if tokenizer is not None else 0)
 
-    input_len = torch.tensor(batch_s['input_len'].tolist()+ batch_t['input_len'].tolist())
-    labels_len = torch.tensor(batch_s['labels_len'].tolist() + batch_t['labels_len'].tolist())
-    pre_text_len = torch.tensor(batch_s['pre_text_len'].tolist() + batch_t['pre_text_len'].tolist())
-    context_len = torch.tensor(batch_s['context_len'].tolist() + batch_t['context_len'].tolist())
+    # input_len = torch.tensor(batch_s['input_len'].tolist()+ batch_t['input_len'].tolist())
+    # labels_len = torch.tensor(batch_s['labels_len'].tolist() + batch_t['labels_len'].tolist())
+    # pre_text_len = torch.tensor(batch_s['pre_text_len'].tolist() + batch_t['pre_text_len'].tolist())
+    # context_len = torch.tensor(batch_s['context_len'].tolist() + batch_t['context_len'].tolist())
+    dev = batch_s['input_ids'].device
+    def _cat_len(key):
+        return torch.cat([batch_s[key].to(dev), batch_t[key].to(dev)]).long()
+
+    input_len    = _cat_len('input_len')
+    labels_len   = _cat_len('labels_len')
+    pre_text_len = _cat_len('pre_text_len')
+    context_len  = _cat_len('context_len')
     text_trans = batch_s['text_trans'] + batch_t['text_trans']
     context_trans = batch_s['context_trans'] + batch_t['context_trans']
 

@@ -8,7 +8,11 @@ import sys
 import accelerate
 import models_dst as models
 import importlib
-
+try:
+    import flash_attn
+    print(f'Using flash_attn version {flash_attn.__version__}')
+except ImportError:
+    flash_attn = None
 # Accelerator() shares its state with the one created in train_dst.py
 accelerator = accelerate.Accelerator()
 
@@ -47,7 +51,7 @@ def resume_from_checkpoint(model_config, pretrained_dir, output_dir, lm, device,
 
     with open(os.path.join(latest, 'metrics.yaml'), 'r') as f:
         all_metrics = yaml.safe_load(f)
-        best_slot_k_f1 = max([m['slot_k_f1'] for m in all_metrics])
+        best_slot_k_f1 = max([m['slot_k_f1'] for m in all_metrics], default=0.0)
 
     model = model.to(device)
     return model, best_slot_k_f1, all_metrics
