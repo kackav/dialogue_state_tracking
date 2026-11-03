@@ -129,8 +129,9 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
             gt_val = set()
             if val_ontology:
                 vals_subset = set(all_possible_vals.get(slot_key, ())) - {slot_value}
-                if len(vals_subset) > int_n_of_values_to_sample:
-                    sampled_vals = set()
+                if ontology_config.get('use_big_values_only', False)==False:
+                    if len(vals_subset) > int_n_of_values_to_sample:
+                        sampled_vals = set()
                     #smallValues exp - skip values for bigger sets, as well as their GT, comment out !
                 else:
                     gt_vals_turn.update({slot_value})
@@ -149,12 +150,23 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
     
     if not(use_gt_slots):
         values_for_context_wo_KEYslots = set()
-        for all_keys, all_vals in all_possible_vals.items():
+        all_vals_subset = {k: v for k, v in all_possible_vals.items() if k != "profile"}
+        for all_keys, all_vals in all_vals_subset.items():
+            if ontology_config.get('use_big_values_only', False)==False:
+                if len(all_vals) < int_n_of_values_to_sample:
+                    values_for_context_wo_KEYslots.update(all_vals)
+            else:
+                vals_subset = all_vals - gt_vals_turn
+                len_gt = 0
+                if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
+                    len_gt = 1
+
+                sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len_gt, len(vals_subset)))))
+                values_for_context_wo_KEYslots.update(sampled_vals)
+                                
+        if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
+            values_for_context_wo_KEYslots.update(gt_vals_turn)
             
-            if len(all_vals) < int_n_of_values_to_sample:
-                values_for_context_wo_KEYslots.update(all_vals)
-            if ontology_config['slot_values']['ground_truth']==True:
-                values_for_context_wo_KEYslots.update(gt_vals_turn)
         values_for_context = values_for_context_wo_KEYslots
         
     if slot_ontology:
