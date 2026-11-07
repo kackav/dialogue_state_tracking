@@ -150,7 +150,7 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
     
     if not(use_gt_slots):
         values_for_context_wo_KEYslots = set()
-        all_vals_subset = {k: v for k, v in all_possible_vals.items() if k != "profile"}
+        all_vals_subset = {k: v for k, v in all_possible_vals.items() if k not in ["platenumber", "email", "phonenumber", "idnumber"]}
         for all_keys, all_vals in all_vals_subset.items():
             if ontology_config.get('use_big_values_only', False)==False:
                 if len(all_vals) < int_n_of_values_to_sample:
