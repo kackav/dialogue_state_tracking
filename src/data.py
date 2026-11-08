@@ -133,14 +133,17 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
                     if len(vals_subset) > int_n_of_values_to_sample:
                         sampled_vals = set()
                     #smallValues exp - skip values for bigger sets, as well as their GT, comment out !
-                    else:
-                        gt_vals_turn.update({slot_value})
-                        if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
-                            gt_val.update({slot_value})
-                            values_for_context.update(gt_val)
-                        sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len(gt_val), len(vals_subset)))))
+                else:
+                    gt_vals_turn.update({slot_value})
+                    if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
+                        gt_val.update({slot_value})
+                        values_for_context.update(gt_val)
+                    sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len(gt_val), len(vals_subset)))))
+            
+                
                 values_for_context.update(sampled_vals)
                 
+
                 if ontology_config['slot_keys']['ground_truth']==True and int_n_of_keys_to_sample >0:
                     gt_slot_keys.update({slot_key})
 

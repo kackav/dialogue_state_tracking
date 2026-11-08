@@ -106,7 +106,8 @@ def main():
     val_subsets = {}
     for k, v in dset_valid.items():
         if args.use_ontology:
-            val_ontology = data.build_ontology(v, args.ontology_config)
+            ontology_config = parent_pretrained_dir + '/ontology_config.yaml'
+            val_ontology = data.build_ontology(v, ontology_config)
             # val_ontology = train_asr_ontology
         else:
             val_ontology = None
