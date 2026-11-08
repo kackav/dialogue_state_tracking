@@ -509,21 +509,32 @@ class EncoderConnectorLmWithPretrainedLm(nn.Module):
                                 do_sample=False)
 
         text_str = self.tokenizer.batch_decode(text.tolist(), skip_special_tokens=True)
+
         return text_str
 
-    def generate_dialog_multi_turn(self, x, pointers, max_len, bos_token):
+    def generate_dialog_multi_turn(self, x, pointers, max_len, bos_token, use_ontology=False, printing=False):
         y = []
         jga_dict = {k: [] for k in x[0]["wav_id"]}
+        conv_contexts = ["" for _ in range(x[0]['audio'].shape[0])]
         contexts = ["" for _ in range(x[0]['audio'].shape[0])]
+
         for i, (single_x, pointer) in enumerate(zip(x, pointers)):
+            conv_contexts = [conv_contexts[j] for j in pointer if j is not None]
             contexts = [contexts[j] for j in pointer if j is not None]
-            encoded_contexts = self.tokenizer.batch_encode_plus(
-                contexts,
-                padding='longest',
-                return_tensors='pt',
-                padding_side='right',
-                add_special_tokens=False,
-            )
+            self.tokenizer.padding_side = 'right'
+            encoded_contexts = self.tokenizer(
+                            contexts,
+                            padding='longest',
+                            return_tensors='pt',
+                            add_special_tokens=False,
+                        )
+            # encoded_contexts = self.tokenizer.batch_encode_plus(
+            #     contexts,
+            #     padding='longest',
+            #     return_tensors='pt',
+            #     padding_side='right',
+            #     add_special_tokens=False,
+            # )
             encoded_context_lengths = (encoded_contexts['attention_mask'] != 0).sum(dim=1) + 1
             encoded_contexts = encoded_contexts["input_ids"]
             encoded_contexts = torch.cat([torch.ones(encoded_contexts.shape[0], 1,
@@ -536,6 +547,7 @@ class EncoderConnectorLmWithPretrainedLm(nn.Module):
             single_x['context'] = encoded_contexts
             single_x['context_len'] = encoded_context_lengths
             single_y_batch = self.generate_dialog_single_turn(single_x, max_len, bos_token)
+            
             new_contexts = []
             agent_texts = single_x['agent_text']
             for j, single_y in enumerate(single_y_batch):
@@ -548,6 +560,8 @@ class EncoderConnectorLmWithPretrainedLm(nn.Module):
                     new_context = f'USER: {hyp}\nAGENT: {agent_texts[j]}'
                 else:
                     new_context = contexts[j] + f'\nUSER: {hyp}\nAGENT: {agent_texts[j]}'
+                if use_ontology:
+                    new_context = single_x["ontology"][j] + new_context
                 new_contexts.append(new_context)
             for _x, hyp in zip(single_x["wav_id"], single_y_batch):
                 try:
@@ -564,6 +578,12 @@ class EncoderConnectorLmWithPretrainedLm(nn.Module):
         
             y.append(single_y_batch)
             contexts = new_contexts
+            if printing and i<5:
+                print(f'text after turn {i}: {single_x['text_trans']}')
+                print(f'context after turn {i}: {single_x['context_trans']}')
+                print(f'generated context after turn {i}: {contexts}')
+                print(f'generated text after turn {i}: {single_y_batch}')
+                print(f'jga_dict after turn {i}: {jga_dict}')
         return y, jga_dict
 
 def concat_two_sequences(x, y, x_lengths, y_lengths):

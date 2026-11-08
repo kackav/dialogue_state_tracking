@@ -133,12 +133,12 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
                     if len(vals_subset) > int_n_of_values_to_sample:
                         sampled_vals = set()
                     #smallValues exp - skip values for bigger sets, as well as their GT, comment out !
-                else:
-                    gt_vals_turn.update({slot_value})
-                    if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
-                        gt_val.update({slot_value})
-                        values_for_context.update(gt_val)
-                    sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len(gt_val), len(vals_subset)))))
+                    else:
+                        gt_vals_turn.update({slot_value})
+                        if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
+                            gt_val.update({slot_value})
+                            values_for_context.update(gt_val)
+                        sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len(gt_val), len(vals_subset)))))
                 values_for_context.update(sampled_vals)
                 
                 if ontology_config['slot_keys']['ground_truth']==True and int_n_of_keys_to_sample >0:
@@ -171,7 +171,6 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
         
     if slot_ontology:
         all_possible_domains = all_possible_domains - gt_domains #.discard(gt_domains)
-        
         domains_for_context = set(rng.sample(sorted(all_possible_domains), max(0, min(int_n_of_domains_to_sample-len(gt_domains), len(all_possible_domains)))))
         if ontology_config['domains']['ground_truth']==True and int_n_of_domains_to_sample > 0:
             domains_for_context.update(gt_domains)
@@ -189,8 +188,8 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
     str_dom = str(domains_for_context)+', ' if len(domains_for_context)>0 else ''
     str_ctx = str(slots_for_context)+', ' if len(slots_for_context)>0 else ''
     str_vals = str(values_for_context)+', ' if len(values_for_context)>0 else ''
-
-    return f"{str_dom}{str_ctx}{str_vals}{context}"
+    ontology = f"{str_dom}{str_ctx}{str_vals}"
+    return f"{str_dom}{str_ctx}{str_vals}{context}", ontology
 
 class TextDataset(torch.utils.data.Dataset):
     def __init__(self, data, tokenizer, bos_token):
@@ -322,6 +321,7 @@ class DialogDatasetHF(torch.utils.data.Dataset):
                 "agent_text": text,
                 "domains": text,
                 "slots": text,
+                'ontology':''
                 # "audio" : audio,
             #     "audio_len" : audio.shape[1],
             #     "text_trans" : text,
@@ -365,7 +365,10 @@ class DialogDatasetHF(torch.utils.data.Dataset):
         domains = ast.literal_eval(domains)
         if self.use_ontology:
             rng = random.Random(f"{key}-{idx}") if self.ontology_cfg['sampling'] == 'fixed' else None
-            context = get_context_with_ontology(context, slots, self.val_ontology, self.slot_ontology, self.ontology_cfg, rng=rng)
+            context, ontology = get_context_with_ontology(context, slots, self.val_ontology, self.slot_ontology, self.ontology_cfg, rng=rng)
+
+        else:
+            ontology = ''
         text = {"label": pre_text,
             "domains": domains,
             "slots": slots,
@@ -403,6 +406,7 @@ class DialogDatasetHF(torch.utils.data.Dataset):
                 "agent_text": data_key["agent_text"],
                 "domains": data_key["domains"],
                 "slots": data_key["slots"],
+                "ontology": ontology
                 }
 
 
@@ -437,9 +441,13 @@ class InferenceDialogDatasetHF(torch.utils.data.Dataset):
         data_indices = self.wavids_to_inds[wavid]
         items = [self.non_inference_dialog_dataset[i] for i in data_indices]
         agent_text = [self.non_inference_dialog_dataset.data[dataset_of_dialog][i]["agent_text"] for i in data_indices]
+        # print(self.non_inference_dialog_dataset.data[dataset_of_dialog][i].keys() for i in data_indices)
+        # ontology = [self.non_inference_dialog_dataset.data[dataset_of_dialog][i]["ontology"] for i in data_indices]
+        
         for i in range(len(items)):
             items[i]["agent_text"] = agent_text[i]
             items[i]["wav_id"] = wavid
+            # items[i]["ontology"] = ontology[i]
         items = sorted(items, key=lambda x: x["turn_index"])
       
         return items
@@ -777,6 +785,7 @@ class CollateFnDialogInference(CollateFnSpeech):
         for i in range(max_length):
             out_batch.append([])
             pointers.append([])
+            ontologies = []
             agent_text = []
             wav_ids = []
             for batch_idx, conversation in enumerate(batch):
@@ -788,10 +797,12 @@ class CollateFnDialogInference(CollateFnSpeech):
                 pointers[-1].append(batch_idx)
                 agent_text.append(turn["agent_text"])
                 wav_ids.append(turn["wav_id"])
+                ontologies.append(turn["ontology"])
             
             out_batch[-1] = self.non_inference_collate_fn(out_batch[-1])
             out_batch[-1]["agent_text"] = agent_text
             out_batch[-1]["wav_id"] = wav_ids
+            out_batch[-1]["ontology"] = ontologies
         for i, p_out in enumerate(pointers):
             for j, p_in in enumerate(p_out):
                 if p_in is None:
@@ -860,6 +871,7 @@ class CollateFnDialog:
         pre_text = [torch.tensor(_['pre_text'], dtype=torch.long) for _ in batch]
         pre_text = torch.nn.utils.rnn.pad_sequence(pre_text, batch_first=True, padding_value=self.tokenizer.pad_token_id if self.tokenizer is not None else 0)
         pre_text_len = torch.tensor([_['pre_text_len'] for _ in batch], dtype=torch.int)
+        ontology = [_['ontology'] for _ in batch]
 
         return {"audio": audio,
                 "audio_len": audio_len,
@@ -873,6 +885,7 @@ class CollateFnDialog:
                 "labels_len": labels_len,
                 "pre_text": pre_text,
                 "pre_text_len": pre_text_len,
+                "ontology" : ontology
                 }
 
 class CollateFnDialogText:
