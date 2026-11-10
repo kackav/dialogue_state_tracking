@@ -92,7 +92,7 @@ def main():
         lm_model_name = args.lm_model_name
     model_config = yaml.load(open(args.model_config), Loader=yaml.FullLoader)
     model, tokenizer, lora_config, lm_config, best_slot_k_f1, all_metrics = build_model.main(
-        model_config, args.pretrained_dir, args.output_dir, device=device)
+        model_config, args.pretrained_dir, args.output_dir, device=device, inference=True)
     bos_token = lm_config.get('bos_token')
     lora_rank = model_config.get('lora_rank')
 
@@ -106,6 +106,7 @@ def main():
     val_subsets = {}
     for k, v in dset_valid.items():
         if args.use_ontology:
+            accelerator.print(f'Loading ontology for {k} from {parent_pretrained_dir}/ontology_config.yaml')
             ontology_config = parent_pretrained_dir + '/ontology_config.yaml'
             val_ontology = data.build_ontology(v, ontology_config)
             # val_ontology = train_asr_ontology
@@ -118,9 +119,10 @@ def main():
     
     validation_loaders = {}
     for name, ds in val_subsets.items():
+        # breakpoint()
         validation_loader = torch.utils.data.DataLoader(ds, batch_size=args.per_device_eval_batch_size,
-                                                    collate_fn=collate_fn_dialog_inference,
-                                                    num_workers=args.dataloader_num_workers_val, prefetch_factor=1, pin_memory= False)
+                                                    collate_fn=collate_fn_dialog_inference, num_workers = 0)
+                                                    # num_workers=args.dataloader_num_workers_val, prefetch_factor=2, pin_memory= False, persistent_workers=True)
         validation_loaders[name] = validation_loader
     
     
@@ -159,16 +161,18 @@ def main():
 
     # 
     # 
+    
     model = model.to(device)
     for k, v in validation_loaders.items():
         validation_loaders[k] = accelerator.prepare(v)
-    model = accelerator.prepare(model)
+    # model = accelerator.prepare(model)
     model.eval()
-
+    
     os.makedirs(args.output_dir, exist_ok=True)
     
     for ds_name, val_dataset_loader in validation_loaders.items():
         with torch.no_grad():
+            
             val_loss = 0
             val_acc = 0
             val_count = 0
@@ -189,6 +193,7 @@ def main():
                 }
             jga_full_dict = {}
             for idx, (val_batch, val_pointers) in enumerate(tqdm.tqdm(val_dataset_loader, disable=not accelerator.is_main_process)):
+                
                 val_x = val_batch
                 for vx in val_x:
                     for key, value in vx.items():
@@ -197,6 +202,7 @@ def main():
 
                 with torch.autocast(enabled = True, device_type = "cuda", dtype= torch.bfloat16):
                     if idx == 0 and accelerator.is_main_process:
+                        accelerator.print(f'Generating predictions for {ds_name} dataset, printing first batch of predictions:')
                         hyp, jga_dict = accelerator.unwrap_model(model).generate_dialog_multi_turn(val_batch, val_pointers, 500, bos_token, use_ontology = args.use_ontology, printing=True)
                     else:
                         hyp, jga_dict = accelerator.unwrap_model(model).generate_dialog_multi_turn(val_batch, val_pointers, 500, bos_token, use_ontology = args.use_ontology,printing=False)

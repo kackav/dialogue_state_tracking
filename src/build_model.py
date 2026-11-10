@@ -14,7 +14,7 @@ try:
 except ImportError:
     flash_attn = None
 # Accelerator() shares its state with the one created in train_dst.py
-accelerator = accelerate.Accelerator()
+#accelerator = accelerate.Accelerator()
 
 
 def load_encoder(wrapper_path):
@@ -32,7 +32,7 @@ def make_text_encoder(model_config, encoder, tokenizer, lm_hidden_size):
 
 
 def resume_from_checkpoint(model_config, pretrained_dir, output_dir, lm, device, text_input, tokenizer, lm_hidden_size):
-    accelerator.print(f'Resuming from checkpoint {output_dir}')
+    # accelerator.print(f'Resuming from checkpoint {output_dir}')
     latest = os.path.join(output_dir, 'latest')
     connector = models.Connector.load_from_dir(latest, device)
     connector = connector.to(device)
@@ -58,7 +58,7 @@ def resume_from_checkpoint(model_config, pretrained_dir, output_dir, lm, device,
 
 
 def load_from_checkpoint(model_config, pretrained_dir, lm, device, text_input, tokenizer, lm_hidden_size):
-    accelerator.print(f'Loading encoder and connector from checkpoint {pretrained_dir}')
+    # accelerator.print(f'Loading encoder and connector from checkpoint {pretrained_dir}')
     connector = models.Connector.load_from_dir(pretrained_dir, device)
     connector = connector.to(device)
     encoder_class = load_encoder(model_config["wrapper"])
@@ -66,7 +66,7 @@ def load_from_checkpoint(model_config, pretrained_dir, lm, device, text_input, t
 
     if text_input:
         if os.path.isfile(os.path.join(pretrained_dir, 'TextEncoder_model.pt')):
-            accelerator.print(f'Loading pretrained text encoder from {pretrained_dir}')
+            # accelerator.print(f'Loading pretrained text encoder from {pretrained_dir}')
             text_encoder = models.TextEncoder.load_from_dir(pretrained_dir, device)
         else:
             text_encoder = make_text_encoder(model_config, encoder, tokenizer, lm_hidden_size)
@@ -80,7 +80,7 @@ def load_from_checkpoint(model_config, pretrained_dir, lm, device, text_input, t
 
 
 def load_from_scratch(model_config, lm, device, text_input, tokenizer, lm_hidden_size):
-    accelerator.print('Loading model from scratch')
+    # accelerator.print('Loading model from scratch')
     encoder_class = load_encoder(model_config["wrapper"])
     encoder = encoder_class(model_config['encoder_model_name'])
     connector = models.Connector(encoder.hidden_size, lm_hidden_size, num_heads=4, ff_size=4*encoder.hidden_size, num_connector_layers=model_config['connector_layers'])
@@ -96,7 +96,7 @@ def load_from_scratch(model_config, lm, device, text_input, tokenizer, lm_hidden
     return model, best_slot_k_f1, all_metrics
 
 
-def main(model_config, pretrained_dir, output_dir, resume=False, device='cuda', text_input=False):
+def main(model_config, pretrained_dir, output_dir, resume=False, device='cuda', text_input=False, inference=False):
     # old checkpoints have no model_config.yaml -> keep the passed config in that case
     if pretrained_dir is not None and os.path.isfile(os.path.join(pretrained_dir, 'model_config.yaml')):
         model_config = yaml.load(open(os.path.join(pretrained_dir, 'model_config.yaml'), 'r'), Loader=yaml.FullLoader)
@@ -117,9 +117,9 @@ def main(model_config, pretrained_dir, output_dir, resume=False, device='cuda', 
         quantization_kwargs = {'quantization_config': bnb_config}
 
     if "flash_attn" in sys.modules:
-        lm = transformers.AutoModelForCausalLM.from_pretrained(lm_model_name, trust_remote_code=True, torch_dtype=torch.bfloat16, device_map=accelerator.device, **quantization_kwargs, attn_implementation='flash_attention_2')
+        lm = transformers.AutoModelForCausalLM.from_pretrained(lm_model_name, trust_remote_code=True, torch_dtype=torch.bfloat16, device_map=device, **quantization_kwargs, attn_implementation='flash_attention_2')
     else:
-        lm = transformers.AutoModelForCausalLM.from_pretrained(lm_model_name, trust_remote_code=True, torch_dtype=torch.bfloat16, device_map=accelerator.device, **quantization_kwargs)
+        lm = transformers.AutoModelForCausalLM.from_pretrained(lm_model_name, trust_remote_code=True, torch_dtype=torch.bfloat16, device_map=device, **quantization_kwargs)
     tokenizer = transformers.AutoTokenizer.from_pretrained(lm_model_name, trust_remote_code=True)
     if hasattr(tokenizer, "bos_token_id") and tokenizer.bos_token_id is not None:
         bos_token = tokenizer.bos_token_id
@@ -132,7 +132,7 @@ def main(model_config, pretrained_dir, output_dir, resume=False, device='cuda', 
     lm_config = {"model_name": lm_model_name,
                  "use_bos_from_lm": use_bos_from_lm,
                  "bos_token": bos_token}
-    accelerator.print("lm_config", lm_config)
+    # accelerator.print("lm_config", lm_config)
 
     if hasattr(lm, "language_model"):
         lm = lm.language_model
@@ -148,11 +148,15 @@ def main(model_config, pretrained_dir, output_dir, resume=False, device='cuda', 
             use_dora=model_config.get('lora_dora', False),
         )
         if resume:
-            accelerator.print('Loading LoRA config from checkpoint')
+            # accelerator.print('Loading LoRA config from checkpoint')
             lm = PeftModel.from_pretrained(lm, os.path.join(output_dir, 'latest', 'lm'), is_trainable=True)
         elif pretrained_dir is not None and os.path.isfile(os.path.join(pretrained_dir, 'lm', 'adapter_config.json')):
-            accelerator.print(f'Loading LoRA config from {pretrained_dir}')
-            lm = PeftModel.from_pretrained(lm, os.path.join(pretrained_dir, 'lm'), is_trainable=True)
+            # accelerator.print(f'Loading LoRA config from {pretrained_dir}')
+            if inference:
+                lm = PeftModel.from_pretrained(lm, os.path.join(pretrained_dir, 'lm'), torch_device="cpu")
+                lm = lm.merge_and_unload()
+            else:
+                lm = PeftModel.from_pretrained(lm, os.path.join(pretrained_dir, 'lm'), is_trainable=True)
         else:
             lm = get_peft_model(lm, lora_config)
 
