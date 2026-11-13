@@ -23,7 +23,8 @@ time_slots = ['arriveby', 'leaveat', 'time']  #
 yesno_slots = ['internet', 'parking']  # slots with yes/no values
 small_numbers = ['people', 'stars', 'stay']  # slots with small numbers (1-5)
 closed_sets = ['pricerange', 'day', 'type', 'area', 'food']  # slots with closed sets of values (cheap, moderate, expensive, monday, tuesday, ...)
-what_to_check = ['domain','names', 'spokenwoz_numerical', 'times','yesno', 'small_numbers','closed_sets','other']  # what to check for each domain
+skip_big_values =  ["platenumber", "email", "phonenumber", "idnumber"]
+what_to_check = ['domain','names', 'spokenwoz_numerical', 'times','yesno', 'small_numbers','closed_sets','skipped_big_values','other']  # what to check for each domain
 
 # counts[model][domain][what] = [correct, total]
 counts = {m: {d: {w: [0, 0] for w in what_to_check} for d in domains} for m in hyps}
@@ -32,9 +33,11 @@ false_domains = {m: {} for m in hyps}
 
 for model, hyp in hyps.items():
     for conv, turns in refs.items():
-        for idx, turn in enumerate(turns):      
-            hyp_state = hyp[conv][idx]['state']
-
+        for idx, turn in enumerate(turns):
+            if 'state' in (hyp[conv][idx]):
+                hyp_state = hyp[conv][idx]['state']
+            else:
+                hyp_state = hyp[conv][idx]
             for domain in hyp_state:
                 if domain not in turn:
                     false_domains[model][domain] = false_domains[model].get(domain, 0) + 1
@@ -61,13 +64,20 @@ for model, hyp in hyps.items():
                         group = 'small_numbers'
                     elif slot in closed_sets:
                         group = 'closed_sets'
+                    
                     else:
                         print(f"Warning: slot {slot} not in any group, domain {domain}, conv {conv}, turn {idx}")
                         group='other' 
+                    if slot in skip_big_values:
+                        group = 'skipped_big_values'
                     counts[model][domain][group][1] += 1
                     # correct only if the domain, the slot key and the exact value are all right
-                    if str(hyp_state.get(domain, {}).get(slot)) == ref_value:
-                        counts[model][domain][group][0] += 1
+                    if isinstance(hyp_state, dict):
+                        if isinstance(hyp_state.get(domain, {}), dict):
+                            if str(hyp_state.get(domain, {}).get(slot,{})) == ref_value:
+                                counts[model][domain][group][0] += 1
+                
+
 overall = {}
 for what in what_to_check:
     print(what)
@@ -127,9 +137,10 @@ time_slots = ['arriveby', 'leaveat', 'time']  #
 yesno_slots = ['internet', 'parking']  # slots with yes/no values
 small_numbers = ['people', 'stars', 'stay']  # slots with small numbers (1-5)
 closed_sets = ['pricerange', 'day', 'type', 'area', 'food']  # slots with closed sets of values (cheap, moderate, expensive, monday, tuesday, ...)
-what_to_check = ['key', 'names', 'times', 'numerical_values', 'yesno', 'small_numbers', 'closed_sets']
+skip_big_values =  ["platenumber", "email", "phonenumber", "idnumber"]  # slots with big values
+what_to_check = ['key', 'names', 'times', 'numerical_values', 'yesno', 'small_numbers', 'closed_sets', 'skipped_big_values']
 
-all_slots = name_slots + number_slots + time_slots + yesno_slots + small_numbers + closed_sets
+all_slots = name_slots + number_slots + time_slots + yesno_slots + small_numbers + closed_sets + skip_big_values
 # counts[model][slot][what] = [correct, total]
 counts = {m: {s: {w: [0, 0] for w in what_to_check} for s in all_slots} for m in hyps}
 # domains that the model predicted but are not in the reference (e.g. hospital)
@@ -139,7 +150,12 @@ unknown_slots = set()
 for model, hyp in hyps.items():
     for conv, turns in refs.items():
         for idx, turn in enumerate(turns):
-            hyp_state = hyp[conv][idx]['state']
+            
+            if 'state' in (hyp[conv][idx]):
+                hyp_state = hyp[conv][idx]['state']
+            else:
+                hyp_state = hyp[conv][idx]
+            # hyp_state = hyp[conv][idx]['state']
 
             for domain in hyp_state:
                 if domain not in turn:
@@ -163,7 +179,10 @@ for model, hyp in hyps.items():
                     else:
                         unknown_slots.add(slot)
                         continue
-
+                    if slot in skip_big_values:
+                        group = 'skipped_big_values'
+                    
+                    
                     # key recall: is the slot key present in the hyp
                     counts[model][slot]['key'][1] += 1
                     if slot in hyp_state.get(domain, {}):

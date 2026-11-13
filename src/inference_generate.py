@@ -12,7 +12,7 @@ import models_dst as models
 # from peft import get_peft_model, LoraConfig, PeftModel
 from copy import deepcopy
 from datetime import timedelta
-from accelerate.utils import InitProcessGroupKwargs, DataLoaderConfiguration, gather_object
+from accelerate.utils import InitProcessGroupKwargs, DataLoaderConfiguration
 import jiwer
 import build_model
 
@@ -218,14 +218,39 @@ def main():
                 all_references += deepcopy(batch_metrics.pop("ref_labels"))
                 all_dst_metrics = {k: all_dst_metrics[k] + batch_metrics[k] for k in all_dst_metrics.keys()}
             
-            all_transcriptions = gather_object(all_transcriptions)   # list of str -> concatenated across ranks
-            all_references     = gather_object(all_references)
-            if len(all_references) > 0:
-                out = jiwer.process_words(all_references, all_transcriptions)
-                wer = out.wer
-                cer = jiwer.cer(all_references, all_transcriptions)
+            if all_references:
+                word_errors = jiwer.process_words(all_references, all_transcriptions)
+                char_errors = jiwer.process_characters(all_references, all_transcriptions)
+                error_counts = [
+                    word_errors.hits,
+                    word_errors.substitutions,
+                    word_errors.deletions,
+                    word_errors.insertions,
+                    char_errors.hits,
+                    char_errors.substitutions,
+                    char_errors.deletions,
+                    char_errors.insertions,
+                ]
             else:
-                wer = cer = 0.0
+                error_counts = [0] * 8
+            error_counts = accelerator.reduce(
+                torch.tensor(error_counts, device=device, dtype=torch.long),
+                reduction="sum",
+            ).tolist()
+            (
+                word_hits,
+                word_substitutions,
+                word_deletions,
+                word_insertions,
+                char_hits,
+                char_substitutions,
+                char_deletions,
+                char_insertions,
+            ) = error_counts
+            word_count = word_hits + word_substitutions + word_deletions
+            char_count = char_hits + char_substitutions + char_deletions
+            wer = (word_substitutions + word_deletions + word_insertions) / word_count if word_count else 0.0
+            cer = (char_substitutions + char_deletions + char_insertions) / char_count if char_count else 0.0
             wer_metrics = {"wer": wer, "cer": cer}
 
             keys = all_dst_metrics.keys()
@@ -237,6 +262,10 @@ def main():
             dst_summary_metrics["jga"] = jga
             with open(os.path.join(args.output_dir, f"predictions_{ds_name}_proc_{accelerator.process_index}.json"), "w") as f:
                 json.dump(jga_full_dict, f, indent=4)
+            with open(os.path.join(args.output_dir, f"transcriptions_{ds_name}_proc_{accelerator.process_index}.yaml"), "w") as f:
+                yaml.safe_dump(all_transcriptions, f)
+            with open(os.path.join(args.output_dir, f"reference_{ds_name}_proc_{accelerator.process_index}.yaml"), "w") as f:
+                yaml.safe_dump(all_references, f)
             # output_wer = jiwer.process_words(all_references, all_transcriptions)
             # insertions = output_wer.insertions
             # deletions = output_wer.deletions
@@ -261,11 +290,18 @@ def main():
                         with open(os.path.join(args.output_dir, f"predictions_{ds_name}_proc_{proc_id}.json"), "r") as f_:
                             jga_full_dict.update(json.load(f_))
                     json.dump(jga_full_dict, f, indent=4)
+                all_transcriptions = []
+                all_references = []
+                for proc_id in range(accelerator.num_processes):
+                    with open(os.path.join(args.output_dir, f"transcriptions_{ds_name}_proc_{proc_id}.yaml"), "r") as f_:
+                        all_transcriptions.extend(yaml.safe_load(f_) or [])
+                    with open(os.path.join(args.output_dir, f"reference_{ds_name}_proc_{proc_id}.yaml"), "r") as f_:
+                        all_references.extend(yaml.safe_load(f_) or [])
                 with open(os.path.join(args.output_dir, f"transcriptions_{ds_name}.yaml"), "w") as f:
-                    yaml.dump(all_transcriptions, f, indent = 4)
+                    yaml.safe_dump(all_transcriptions, f)
                     
                 with open(os.path.join(args.output_dir, f"reference_{ds_name}.yaml"), "w") as f:
-                    yaml.dump(all_references, f, indent = 4)
+                    yaml.safe_dump(all_references, f)
                     
                 print(f'Validation dst metrics for {ds_name}: {dst_summary_metrics}')
                 with open(os.path.join(args.output_dir, "metrics.yaml"), "w") as f:
