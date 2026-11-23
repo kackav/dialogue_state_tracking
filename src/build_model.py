@@ -149,14 +149,14 @@ def main(model_config, pretrained_dir, output_dir, resume=False, device='cuda', 
         )
         if resume:
             # accelerator.print('Loading LoRA config from checkpoint')
-            lm = PeftModel.from_pretrained(lm, os.path.join(output_dir, 'latest', 'lm'), is_trainable=True)
+            lm = PeftModel.from_pretrained(lm, os.path.join(output_dir, 'latest', 'lm'), torch_device="cpu",is_trainable=True)
         elif pretrained_dir is not None and os.path.isfile(os.path.join(pretrained_dir, 'lm', 'adapter_config.json')):
             # accelerator.print(f'Loading LoRA config from {pretrained_dir}')
             if inference:
                 lm = PeftModel.from_pretrained(lm, os.path.join(pretrained_dir, 'lm'), torch_device="cpu")
                 lm = lm.merge_and_unload()
             else:
-                lm = PeftModel.from_pretrained(lm, os.path.join(pretrained_dir, 'lm'), is_trainable=True)
+                lm = PeftModel.from_pretrained(lm, os.path.join(pretrained_dir, 'lm'),  torch_device="cpu", is_trainable=True)
         else:
             lm = get_peft_model(lm, lora_config)
 

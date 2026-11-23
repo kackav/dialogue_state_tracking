@@ -70,7 +70,7 @@ def main():
     parser.add_argument('--use_kv_cache', action='store_true', default=False, help='use kv cache, swap context and audio for faster inference')
     parser.add_argument('--normalize_trans', action='store_true', help='normalize to literal numbers transcripts and context')
 
-    init_process_kwargs = InitProcessGroupKwargs(timeout=timedelta(hours=1))
+    init_process_kwargs = InitProcessGroupKwargs(backend="gloo", timeout=timedelta(hours=1))
     accelerator = accelerate.Accelerator(kwargs_handlers=[init_process_kwargs],dataloader_config=DataLoaderConfiguration(even_batches=False),)
     print("CUDA_VISIBLE_DEVICES:", os.environ.get('CUDA_VISIBLE_DEVICES', ''))
     _x = torch.tensor([1.0], device=accelerator.device, dtype=torch.bfloat16)
@@ -106,8 +106,11 @@ def main():
     val_subsets = {}
     for k, v in dset_valid.items():
         if args.use_ontology:
-            accelerator.print(f'Loading ontology for {k} from {parent_pretrained_dir}/ontology_config.yaml')
-            ontology_config = parent_pretrained_dir + '/ontology_config.yaml'
+            if args.ontology_config:
+                ontology_config = args.ontology_config
+            else:
+                accelerator.print(f'Loading ontology for {k} from {parent_pretrained_dir}/ontology_config.yaml')
+                ontology_config = parent_pretrained_dir + '/ontology_config.yaml'
             val_ontology = data.build_ontology(v, ontology_config)
             # val_ontology = train_asr_ontology
         else:
@@ -234,7 +237,7 @@ def main():
             else:
                 error_counts = [0] * 8
             error_counts = accelerator.reduce(
-                torch.tensor(error_counts, device=device, dtype=torch.long),
+                torch.tensor(error_counts, dtype=torch.long),
                 reduction="sum",
             ).tolist()
             (
@@ -254,7 +257,7 @@ def main():
             wer_metrics = {"wer": wer, "cer": cer}
 
             keys = all_dst_metrics.keys()
-            values = torch.tensor(list(all_dst_metrics.values()), device=device)
+            values = torch.tensor(list(all_dst_metrics.values()))
             values = accelerator.reduce(values).tolist()
             all_dst_metrics = {k: v for k, v in zip(keys, values)}
             dst_summary_metrics = compute_metrics.compute_dst_precision_recall_f1(all_dst_metrics)

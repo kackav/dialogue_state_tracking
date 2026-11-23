@@ -125,27 +125,27 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
     for dom, slot_dict in slots.items():
         for slot_key, slot_value in slot_dict.items():
             slot_value = _as_hashable(slot_value)
-            
             gt_val = set()
             if val_ontology:
                 vals_subset = set(all_possible_vals.get(slot_key, ())) - {slot_value}
-                if ontology_config.get('use_big_values_only', False)==False:
-                    if len(vals_subset) > int_n_of_values_to_sample:
+                # if ontology_config.get('use_big_values_only', False)==False:
+                #     if ontology_config.get('use_small_values_only', False):
+                #         if len(vals_subset) < int_n_of_values_to_sample:
+                #             sampled_vals = set()
+                #     else:
+                #         gt_vals_turn.update({slot_value})
+                #         if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
+                #             gt_val.update({slot_value})
+                #             values_for_context.update(gt_val)
+                #         sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len(gt_val), len(vals_subset)))))
+                gt_vals_turn.update({slot_value})
+                if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
+                    gt_val.update({slot_value})
+                    values_for_context.update(gt_val)
+                sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len(gt_val), len(vals_subset)))))
+                if ontology_config.get('use_big_values_only', False):
+                    if len(vals_subset) < int_n_of_values_to_sample:
                         sampled_vals = set()
-                    else:
-                        gt_vals_turn.update({slot_value})
-                        if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
-                            gt_val.update({slot_value})
-                            values_for_context.update(gt_val)
-                        sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len(gt_val), len(vals_subset)))))
-                
-                else:
-                    gt_vals_turn.update({slot_value})
-                    if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
-                        gt_val.update({slot_value})
-                        values_for_context.update(gt_val)
-                    sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len(gt_val), len(vals_subset)))))
-            
                 
                 values_for_context.update(sampled_vals)
                 
@@ -159,19 +159,21 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
     
     if not(use_gt_slots):
         values_for_context_wo_KEYslots = set()
-        all_vals_subset = {k: v for k, v in all_possible_vals.items() if k not in ["platenumber", "email", "phonenumber", "idnumber"]}
+        all_vals_subset = {k: v for k, v in all_possible_vals.items()} #if k not in ["platenumber", "email", "phonenumber", "idnumber"]
         for all_keys, all_vals in all_vals_subset.items():
-            if ontology_config.get('use_big_values_only', False)==False:
-                if len(all_vals) < int_n_of_values_to_sample:
-                    values_for_context_wo_KEYslots.update(all_vals)
-            else:
-                vals_subset = all_vals - gt_vals_turn
-                len_gt = 0
-                if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
-                    len_gt = 1
+            
+            # values_for_context_wo_KEYslots.update(all_vals) #all values 
+            # else:
+            vals_subset = all_vals - gt_vals_turn
+            len_gt = 0
+            if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
+                len_gt = 1
 
-                sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len_gt, len(vals_subset)))))
-                values_for_context_wo_KEYslots.update(sampled_vals)
+            sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len_gt, len(vals_subset)))))
+            if ontology_config.get('use_big_values_only', False):
+                if len(vals_subset) < int_n_of_values_to_sample:
+                    sampled_vals = set()
+            values_for_context_wo_KEYslots.update(sampled_vals)
                                 
         if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
             values_for_context_wo_KEYslots.update(gt_vals_turn)
@@ -197,8 +199,9 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
     str_dom = str(domains_for_context)+', ' if len(domains_for_context)>0 else ''
     str_ctx = str(slots_for_context)+', ' if len(slots_for_context)>0 else ''
     str_vals = str(values_for_context)+', ' if len(values_for_context)>0 else ''
-    ontology = f"{str_dom}{str_ctx}{str_vals}"
-    return f"{str_dom}{str_ctx}{str_vals}{context}", ontology
+    ontology = str_dom+str_ctx+str_vals
+    # print(str_dom+str_ctx+str_vals+context)
+    return str_dom+str_ctx+str_vals+context, ontology
 
 class TextDataset(torch.utils.data.Dataset):
     def __init__(self, data, tokenizer, bos_token):

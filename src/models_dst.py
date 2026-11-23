@@ -521,9 +521,16 @@ class EncoderConnectorLmWithPretrainedLm(nn.Module):
         for i, (single_x, pointer) in enumerate(zip(x, pointers)):
             conv_contexts = [conv_contexts[j] for j in pointer if j is not None]
             contexts = [contexts[j] for j in pointer if j is not None]
+            generation_contexts = contexts
+ 
+            if use_ontology:
+                generation_contexts = [
+                    single_x["ontology"][j] + context
+                    for j, context in enumerate(contexts)
+                ]
             self.tokenizer.padding_side = 'right'
             encoded_contexts = self.tokenizer(
-                            contexts,
+                            generation_contexts,
                             padding='longest',
                             return_tensors='pt',
                             add_special_tokens=False,
@@ -560,8 +567,6 @@ class EncoderConnectorLmWithPretrainedLm(nn.Module):
                     new_context = f'USER: {hyp}\nAGENT: {agent_texts[j]}'
                 else:
                     new_context = contexts[j] + f'\nUSER: {hyp}\nAGENT: {agent_texts[j]}'
-                if use_ontology:
-                    new_context = single_x["ontology"][j] + new_context
                 new_contexts.append(new_context)
             for _x, hyp in zip(single_x["wav_id"], single_y_batch):
                 try:
@@ -581,6 +586,7 @@ class EncoderConnectorLmWithPretrainedLm(nn.Module):
             if printing and i<5:
                 print(f'text after turn {i}: {single_x['text_trans']}')
                 print(f'context after turn {i}: {single_x['context_trans']}')
+                print(f'context used for generation after turn {i}: {generation_contexts}')
                 print(f'generated context after turn {i}: {contexts}')
                 print(f'generated text after turn {i}: {single_y_batch}')
                 print(f'jga_dict after turn {i}: {jga_dict}')

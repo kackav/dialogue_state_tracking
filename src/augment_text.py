@@ -90,7 +90,10 @@ class Augmentation:
     def replace_categorical(self, value, slot, domain, rng):
         
         pool = [str(v) for v in self.val_ontology[domain].get(slot, ()) if isinstance(v, str)]
-        pool = sorted({v for v in pool if v != value and v.lower() not in SPECIAL_VALUES and "|" or "<" not in v})
+        pool = sorted({
+            v for v in pool
+            if v != value and v.lower() not in SPECIAL_VALUES and "|" not in v and "<" not in v
+        })
         return rng.choice(pool) if pool else value
     
     def sample_times(self, orig_value,rng):

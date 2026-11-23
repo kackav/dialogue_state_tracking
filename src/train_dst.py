@@ -19,6 +19,8 @@ from torch.utils.tensorboard import SummaryWriter
 
 import accelerate
 import build_model
+from accelerate.utils import InitProcessGroupKwargs, DataLoaderConfiguration
+from datetime import timedelta
 from peft import get_peft_model, LoraConfig, PeftModel
 from transformers import BitsAndBytesConfig
 try:
@@ -202,7 +204,11 @@ def main():
     def place_holder_fn(x):
         pass
 
-    accelerator = accelerate.Accelerator()
+  #  init_process_kwargs = InitProcessGroupKwargs(timeout=timedelta(hours=1))
+    
+    init_process_kwargs = InitProcessGroupKwargs(backend="gloo", timeout=timedelta(hours=2))
+    accelerator = accelerate.Accelerator(kwargs_handlers=[init_process_kwargs],dataloader_config=DataLoaderConfiguration(even_batches=False),)
+        
     print("CUDA_VISIBLE_DEVICES:", os.environ.get('CUDA_VISIBLE_DEVICES', ''))
     _x = torch.tensor([1.0], device=accelerator.device, dtype=torch.bfloat16)
 
@@ -219,7 +225,12 @@ def main():
     for arg in vars(args):
         accelerator.print(f'{arg}: {getattr(args, arg)}')
         input_args[f'{arg}'] = f'{getattr(args, arg)}'
-
+    
+    if args.use_ontology:
+        shutil.copy(args.ontology_config, os.path.join(args.output_dir, "ontology_config.yaml"))
+    if args.augment and args.augment_config:
+        shutil.copy(args.augment_config, os.path.join(args.output_dir, "augment_config.yaml"))
+    
     model_config = yaml.load(open(args.model_config), Loader=yaml.FullLoader)
     model, tokenizer, lora_config, lm_config, best_slot_k_f1, all_metrics = build_model.main(
         model_config, args.pretrained_dir, args.output_dir, resume=args.resume, device=device,
@@ -255,24 +266,24 @@ def main():
 
     datasets_config = yaml.load(open(args.datasets_config), Loader=yaml.FullLoader)
 
-    if accelerator.is_main_process:
+    # if accelerator.is_main_process:
+    #     dset_train_s = data.load_from_config('train', datasets_config, hf_dataset_path, tokenizer,
+    #                                               accelerator=accelerator, do_filter=True)
+    #     if args.text_input:
+    #         dset_train_t = data.load_from_config('text_train', datasets_config, hf_dataset_path, tokenizer,
+    #                                                   accelerator=accelerator, do_filter=True)
+    #     dset_valid = data.load_from_config('validation', datasets_config, hf_dataset_path, tokenizer,
+    #                                             accelerator=accelerator, do_filter=True) # dictonary ["commonvoice": ..., "librispeech": ... etc]
+    
+    # accelerator.wait_for_everyone()
+    with accelerator.main_process_first():
         dset_train_s = data.load_from_config('train', datasets_config, hf_dataset_path, tokenizer,
-                                                  accelerator=accelerator, do_filter=True)
-        if args.text_input:
+                                                    accelerator=accelerator, do_filter=True)
+        if args.text_input:    
             dset_train_t = data.load_from_config('text_train', datasets_config, hf_dataset_path, tokenizer,
-                                                      accelerator=accelerator, do_filter=True)
+                                                        accelerator=accelerator, do_filter=True)
         dset_valid = data.load_from_config('validation', datasets_config, hf_dataset_path, tokenizer,
                                                 accelerator=accelerator, do_filter=True) # dictonary ["commonvoice": ..., "librispeech": ... etc]
-    
-    accelerator.wait_for_everyone()
-
-    dset_train_s = data.load_from_config('train', datasets_config, hf_dataset_path, tokenizer,
-                                                accelerator=accelerator, do_filter=True)
-    if args.text_input:    
-        dset_train_t = data.load_from_config('text_train', datasets_config, hf_dataset_path, tokenizer,
-                                                    accelerator=accelerator, do_filter=True)
-    dset_valid = data.load_from_config('validation', datasets_config, hf_dataset_path, tokenizer,
-                                            accelerator=accelerator, do_filter=True) # dictonary ["commonvoice": ..., "librispeech": ... etc]
 
     if args.use_ontology:
         train_asr_ontology = data.build_ontology(dset_train_s, args.ontology_config)
@@ -722,10 +733,7 @@ def main():
             yaml.dump(datasets_config, open(os.path.join(args.output_dir, 'datasets_config.yaml'), 'w'))
             yaml.dump(input_args, open(os.path.join(args.output_dir, "input_args.yaml"), 'w'))
             yaml.dump(model_config, open(os.path.join(args.output_dir, "model_config.yaml"), 'w'))
-            if args.use_ontology:
-                shutil.copy(args.ontology_config, os.path.join(args.output_dir, "ontology_config.yaml"))
-            if args.augment and args.augment_config:
-                shutil.copy(args.augment_config, os.path.join(args.output_dir, "augment_config.yaml"))
+            
             yaml.dump(all_transcriptions, open(os.path.join(args.output_dir, f'checkpoint_{j}', 'transcriptions.yaml'), 'w'))
             yaml.dump(all_references, open(os.path.join(args.output_dir,  f'checkpoint_{j}', 'ref.yaml'), 'w'))
         if accelerator.is_main_process:
