@@ -206,7 +206,7 @@ def main():
 
   #  init_process_kwargs = InitProcessGroupKwargs(timeout=timedelta(hours=1))
     
-    init_process_kwargs = InitProcessGroupKwargs(backend="gloo", timeout=timedelta(hours=2))
+    init_process_kwargs = InitProcessGroupKwargs(timeout=timedelta(hours=1))
     accelerator = accelerate.Accelerator(kwargs_handlers=[init_process_kwargs],dataloader_config=DataLoaderConfiguration(even_batches=False),)
         
     print("CUDA_VISIBLE_DEVICES:", os.environ.get('CUDA_VISIBLE_DEVICES', ''))
@@ -329,20 +329,20 @@ def main():
     train_asr_loader = torch.utils.data.DataLoader(train_asr_data, batch_size=args.per_device_train_asr_batch_size,
                                                collate_fn=collate_fn_dialog,
                                                shuffle=True,
-                                               num_workers=args.dataloader_num_workers, prefetch_factor= 4, pin_memory= False)
+                                               num_workers=args.dataloader_num_workers, prefetch_factor= 4, pin_memory= True, persistent_workers=True)
      
     if args.text_input:
         collate_fn_text = data.CollateFnDialogText(tokenizer=tokenizer)#, max_len = args.max_len)
         train_text_loader = torch.utils.data.DataLoader(train_text_data, batch_size=args.per_device_train_text_batch_size,
                                                collate_fn=collate_fn_text,
                                                shuffle=True,
-                                               num_workers=args.dataloader_num_workers, prefetch_factor=4, pin_memory= False)                                    
+                                               num_workers=args.dataloader_num_workers, prefetch_factor=4, pin_memory= True, persistent_workers=True)                                    
     
     validation_loaders = {}
     for name, ds in val_subsets.items():
         validation_loader = torch.utils.data.DataLoader(ds, batch_size=args.per_device_eval_batch_size,
                                                     collate_fn=collate_fn_dialog,
-                                                    num_workers=args.dataloader_num_workers_val, prefetch_factor=4, pin_memory= False)
+                                                    num_workers=args.dataloader_num_workers_val, prefetch_factor=4, pin_memory= True, persistent_workers=True)
         validation_loaders[name] = validation_loader
 
     if args.text_input:
@@ -616,8 +616,8 @@ def main():
 
                         with torch.autocast(enabled = True, device_type = "cuda", dtype= torch.bfloat16):
                             z, loss, acc = model(val_x, is_text = False, output_hidden_states=False)
-                        val_loss += accelerator.gather(loss).mean().item()
-                        val_acc += accelerator.gather(acc).mean().item()
+                        val_loss += loss.item() #accelerator.gather(loss).mean().item()
+                        val_acc += acc.item() #accelerator.gather(acc).mean().item()
                         val_count += 1
                         ref = val_batch["text_trans"]
                         hyp = z.argmax(dim=-1)
@@ -628,16 +628,23 @@ def main():
                         all_transcriptions += batch_metrics["hyp_labels"]
                         all_references += batch_metrics["ref_labels"]
                         all_dst_metrics = {k: all_dst_metrics[k] + batch_metrics[k] for k in all_dst_metrics.keys()}
-                    keys = all_dst_metrics.keys()
-                    values = torch.tensor(list(all_dst_metrics.values()), device=device)
-                    values = accelerator.reduce(values).tolist()
-                    all_dst_metrics = {k: v for k, v in zip(keys, values)}
+                    keys = list(all_dst_metrics.keys())
+                    vals = [all_dst_metrics[k] for k in keys] + [val_loss, val_acc, val_count]
+                    vals = accelerator.reduce(torch.tensor(vals, device=device, dtype=torch.float64), reduction='sum').tolist()
+                    all_dst_metrics = dict(zip(keys, vals[:len(keys)]))
+                    val_loss, val_acc, val_count = vals[len(keys):]
+                    val_loss /= max(val_count, 1)
+                    val_acc  /= max(val_count, 1)
+
+                    # values = torch.tensor(list(all_dst_metrics.values()), device=device)
+                    # values = accelerator.reduce(values).tolist()
+                    # all_dst_metrics = {k: v for k, v in zip(keys, values)}
                     dst_summary_metrics = compute_metrics.compute_dst_precision_recall_f1(all_dst_metrics)
                     jga = (all_dst_metrics["num_turns"] - all_dst_metrics["num_erroneous_turns"]) / all_dst_metrics["num_turns"] if all_dst_metrics["num_turns"] > 0 else 0.0
                     dst_summary_metrics["jga"] = jga
 
-                    val_loss = val_loss / val_count
-                    val_acc = val_acc / val_count    
+                    # val_loss = val_loss / val_count
+                    # val_acc = val_acc / val_count    
                     output_wer = jiwer.process_words(all_references, all_transcriptions)
                     insertions = output_wer.insertions
                     deletions = output_wer.deletions

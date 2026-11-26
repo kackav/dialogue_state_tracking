@@ -486,6 +486,8 @@ class TextDialogDatasetHF(torch.utils.data.Dataset):
             augment_config = yaml.load(open(augment_config, 'r'), Loader=yaml.FullLoader) if os.path.isfile(augment_config) else default_cfg
             self.Augment = augment_text.Augmentation(augment_config, ontology, data)
             self.augment_func = self.Augment.augment_turn
+        else:
+            self.augment_func = None
             
     def __len__(self):
         return sum(list(self.data_lengths.values()))
