@@ -207,7 +207,8 @@ def main():
   #  init_process_kwargs = InitProcessGroupKwargs(timeout=timedelta(hours=1))
     
     init_process_kwargs = InitProcessGroupKwargs(timeout=timedelta(hours=1))
-    accelerator = accelerate.Accelerator(kwargs_handlers=[init_process_kwargs],dataloader_config=DataLoaderConfiguration(even_batches=False),)
+    accelerator = accelerate.Accelerator(kwargs_handlers=[init_process_kwargs])
+    #ONLY AT INFERENCE!! ,dataloader_config=DataLoaderConfiguration(even_batches=False),)
         
     print("CUDA_VISIBLE_DEVICES:", os.environ.get('CUDA_VISIBLE_DEVICES', ''))
     _x = torch.tensor([1.0], device=accelerator.device, dtype=torch.bfloat16)

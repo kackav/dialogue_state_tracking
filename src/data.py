@@ -142,6 +142,10 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
                 if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
                     gt_val.update({slot_value})
                     values_for_context.update(gt_val)
+                if float(ontology_config['slot_values']['ground_truth'])<1 and int_n_of_values_to_sample>0:
+                    if rng.random()<float(ontology_config['slot_values']['ground_truth']):
+                        gt_val.update({slot_value})
+                        values_for_context.update(gt_val) 
                 sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len(gt_val), len(vals_subset)))))
                 if ontology_config.get('use_big_values_only', False):
                     if len(vals_subset) < int_n_of_values_to_sample:
@@ -168,16 +172,23 @@ def get_context_with_ontology(context, slots, val_ontology, slot_ontology, ontol
             len_gt = 0
             if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
                 len_gt = 1
+            if float(ontology_config['slot_values']['ground_truth'])<1 and int_n_of_values_to_sample>0:
+                if rng.random()<float(ontology_config['slot_values']['ground_truth']):
+                    len_gt = 1
 
             sampled_vals = set(rng.sample(sorted(vals_subset, key=_sk), max(0, min(int_n_of_values_to_sample-len_gt, len(vals_subset)))))
             if ontology_config.get('use_big_values_only', False):
                 if len(vals_subset) < int_n_of_values_to_sample:
                     sampled_vals = set()
+                
             values_for_context_wo_KEYslots.update(sampled_vals)
                                 
         if ontology_config['slot_values']['ground_truth']==True and int_n_of_values_to_sample>0:
             values_for_context_wo_KEYslots.update(gt_vals_turn)
-            
+        if float(ontology_config['slot_values']['ground_truth'])<1 and int_n_of_values_to_sample>0:
+            if rng.random()<float(ontology_config['slot_values']['ground_truth']):
+                values_for_context_wo_KEYslots.update(gt_vals_turn)
+
         values_for_context = values_for_context_wo_KEYslots
         
     if slot_ontology:
