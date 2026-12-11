@@ -68,7 +68,12 @@ def build_ontology(data, ontology_config=None):
     values_ontology = {}
     values_by_domain = {}
     default_cfg = {"slot_values": {"n_of_samples":10, "ground_truth":True, "additionals" : 3}, "slot_keys": {"n_of_samples":10, "ground_truth":True, "additionals" : 3},"domains": {"n_of_samples":0, "ground_truth":True, "additionals" : 3},"sampling":"fixed"}
-    ontology_config = yaml.load(open(ontology_config, 'r'), Loader=yaml.FullLoader) if ontology_config else default_cfg
+    if ontology_config is None:
+        ontology_config = default_cfg
+    if isinstance(ontology_config, str):
+        ontology_config = yaml.load(open(ontology_config, 'r'), Loader=yaml.FullLoader) 
+    
+    
     int_n_of_domains_to_sample = _string_to_int(ontology_config["domains"]["n_of_samples"])
     int_n_of_keys_to_sample = _string_to_int(ontology_config["slot_keys"]["n_of_samples"])
     int_n_of_values_to_sample = _string_to_int(ontology_config["slot_values"]["n_of_samples"])
@@ -369,6 +374,8 @@ class DialogDatasetHF(torch.utils.data.Dataset):
         data_key = self.data[key][idx]
         text = data_key['text'] #if "normalized_text" in data_key else data_key["text"].lower()
         context = data_key['context']
+        if isinstance(context, dict):
+            context = context.get("text", "")
         audio = torch.tensor(data_key['audio']['array'], dtype=torch.float32)
         if len(audio) < self.min_audio_len:
             padding = torch.zeros(self.min_audio_len - len(audio))
@@ -378,7 +385,12 @@ class DialogDatasetHF(torch.utils.data.Dataset):
         if sample_rate != 16000:
             audio = torchaudio.transforms.Resample(orig_freq=sample_rate, new_freq=16000)(audio)        
         audio = audio.unsqueeze(0)  # add channel dimension
-        text_decoded = json.loads(text)
+        try:
+            text_decoded = json.loads(text)
+        except json.decoder.JSONDecodeError:
+            text_decoded = {"label": text, "domains": data_key["domains"], "slots": data_key["slots"]}
+
+        # text_decoded = json.loads(text)
 
         domains = text_decoded["domains"]
         slots = text_decoded["slots"]
@@ -495,6 +507,7 @@ class TextDialogDatasetHF(torch.utils.data.Dataset):
         if augment_config:
             default_cfg = {'numbers': {'do_augment': True, 'keys': 'any'}, 'names': {'do_augment': True, 'keys': 'any', 'ontology_path': ''}, 'categorical': {'do_augment': True, 'keys': 'any'}, 'sampling': 'fixed'}
             augment_config = yaml.load(open(augment_config, 'r'), Loader=yaml.FullLoader) if os.path.isfile(augment_config) else default_cfg
+            self.augment_config = augment_config
             self.Augment = augment_text.Augmentation(augment_config, ontology, data)
             self.augment_func = self.Augment.augment_turn
         else:
@@ -535,6 +548,8 @@ class TextDialogDatasetHF(torch.utils.data.Dataset):
         text_decoded = json.loads(text)
         
         context = data_key['context']
+        if isinstance(context, dict):
+            context = context.get("text", "")
         context = "\n".join(context.split("\n")[-self.max_context_turns:])
         rng = random.Random(f"{key}-{idx}")
         if self.augment_func is not None:
@@ -601,7 +616,15 @@ class TextDialogDatasetHF(torch.utils.data.Dataset):
                 }
 
 def filter_long_context(example, tokenizer, max_text_len=800):
-    encoded = tokenizer.encode(example["context"], add_special_tokens = False)
+    # print(example)
+    context_str = ""
+    if isinstance(example["context"], dict):
+        context_str = example["context"].get("text", "")
+    else:
+        context_str = example.get("context", "")
+    if not context_str:
+        return []
+    encoded = tokenizer.encode(context_str, add_special_tokens = False)
     return len(encoded) < max_text_len
 
 def filter_short_text(example, tokenizer, min_text_len=10):
@@ -659,25 +682,90 @@ def _apply_common_filters(ds, tokenizer=None, do_filter=True):
     if 'audio_len' in ds.features:
         ds = ds.filter(lambda item: item['audio_len'] < (30*16_000), num_proc=4)
         ds = ds.filter(lambda item: item['audio_len'] > (0.6*16_000), num_proc=4)
-    elif 'audio' in ds.features:
-        ds = ds.filter(lambda item: len(item['audio']["array"]) < (30*16_000), num_proc=4)
-        ds = ds.filter(lambda item: len(item['audio']["array"]) > (0.6*16_000), num_proc=4)
+    # elif 'audio' in ds.features:
+    #     ds = ds.filter(lambda item: len(item['audio']["array"]) < (30*16_000), num_proc=4)
+    #     ds = ds.filter(lambda item: len(item['audio']["array"]) > (0.6*16_000), num_proc=4)
     ds = ds.filter(functools.partial(filter_long_text, tokenizer=tokenizer, max_text_len=200), num_proc=4)
     ds = ds.filter(functools.partial(filter_long_context, tokenizer=tokenizer, max_text_len=800), num_proc=4)
     ds = ds.filter(functools.partial(filter_short_text, tokenizer=tokenizer), num_proc=4)
     return ds
 
+# def load_from_config(ds_type, config_datasets, hf_dataset_path=None, tokenizer=None, accelerator=None, do_filter=False):
+#     """
+#     Load dialogue datasets for a given split type (e.g., 'train', 'validation', 'text_train').
 
+#     Expected `config_datasets` format:
+#     {
+#       "train": {
+#          "multiwoz": {"path": "/abs/or/hf/path/or-id", "split": "train"},
+#          "spokenwoz": {"path": "/abs/path/to/local/dir"}
+#       },
+#       "validation": { ... }
+#     }
 
-def load_from_config(ds_type, config_datasets, hf_dataset_path=None, tokenizer=None, accelerator=None, do_filter=False):
+#     The function will prefer local disk paths if `path` exists, otherwise it treats `path` as a Hugging Face dataset id.
+#     """
+#     loaded_datasets = {}
+#     entries = config_datasets.get(ds_type, {})
+#     for k, v in entries.items():
+#         path = v.get('path') or v.get('name')
+#         split = v.get('split', None)
+#         # treat missing, empty or blank `path` as not provided -> try hf_dataset_path fallback
+#         if path is None or (isinstance(path, str) and path.strip() == ''):
+#             if hf_dataset_path:
+#                 # prefer convention-based prepared dataset directories under hf_dataset_path
+#                 candidates = [
+#                     os.path.join(hf_dataset_path, f"{k}_{ds_type}"),
+#                     os.path.join(hf_dataset_path, f"{k}_{ds_type}"),
+#                     os.path.join(hf_dataset_path, f"{k}_{ds_type}"),
+#                 ]
+#                 used = None
+#                 for c in candidates:
+#                     if os.path.exists(c):
+#                         used = c
+#                         break
+#                 if used:
+#                     print(f"Warning: no `path` in config for '{k}'. Falling back to HF dataset path: {used}")
+#                     ds = datasets.load_from_disk(used)
+#                 else:
+#                     print(f"Warning: no `path` for '{k}' and no candidate under HF dataset path '{hf_dataset_path}' found; skipping {k}.")
+#                     continue
+#             else:
+#                 # nothing to load
+#                 print(f"Warning: no `path` for '{k}' and no hf_dataset_path provided; skipping {k}.")
+#                 continue
+#         else:
+#             # prefer explicit local path
+#             if os.path.exists(path):
+#                 print(f"Loading dataset '{k}' from local path: {path}")
+#                 ds = datasets.load_from_disk(path)
+#             else:
+#                 # treat as HF dataset id; support "dataset:subset" notation
+#                 if ':' in path and not path.startswith('/'):
+#                     ds_name, ds_subset = path.split(':', 1)
+#                     print(f"Loading dataset '{k}' from HF dataset id: {ds_name}, subset: {ds_subset}, split: {split}")
+#                     ds = datasets.load_dataset(ds_name, ds_subset, split=split, num_proc=2)
+#                 else:
+#                     # path is HF id or name
+#                     print(f"Loading dataset '{k}' from HF dataset id: {path}, split: {split}")
+#                     if split:
+#                         ds = datasets.load_dataset(path, split=split, num_proc=2)
+#                     else:
+#                         ds = datasets.load_dataset(path, num_proc=2)
+        
+#         ds = _apply_common_filters(ds, tokenizer=tokenizer, do_filter=do_filter)
+#         loaded_datasets[k] = ds
+#     return loaded_datasets
+
+def load_from_config(ds_type, config_datasets, hf_dataset_path=None, tokenizer=None, accelerator=None, do_filter=False, return_weights=False):
     """
     Load dialogue datasets for a given split type (e.g., 'train', 'validation', 'text_train').
 
     Expected `config_datasets` format:
     {
       "train": {
-         "multiwoz": {"path": "/abs/or/hf/path/or-id", "split": "train"},
-         "spokenwoz": {"path": "/abs/path/to/local/dir"}
+         "multiwoz": {"path": "/abs/or/hf/path/or-id", "split": "train", "weight": 0.8},
+         "spokenwoz": {"path": "/abs/path/to/local/dir", "weight": 0.2}
       },
       "validation": { ... }
     }
@@ -685,10 +773,13 @@ def load_from_config(ds_type, config_datasets, hf_dataset_path=None, tokenizer=N
     The function will prefer local disk paths if `path` exists, otherwise it treats `path` as a Hugging Face dataset id.
     """
     loaded_datasets = {}
+    weights = {}
     entries = config_datasets.get(ds_type, {})
     for k, v in entries.items():
         path = v.get('path') or v.get('name')
         split = v.get('split', None)
+        weight = v.get('weight', 1.0)
+        datasets_from_dir = []
         # treat missing, empty or blank `path` as not provided -> try hf_dataset_path fallback
         if path is None or (isinstance(path, str) and path.strip() == ''):
             if hf_dataset_path:
@@ -716,8 +807,28 @@ def load_from_config(ds_type, config_datasets, hf_dataset_path=None, tokenizer=N
         else:
             # prefer explicit local path
             if os.path.exists(path):
-                print(f"Loading dataset '{k}' from local path: {path}")
-                ds = datasets.load_from_disk(path)
+                if os.path.isfile(os.path.join(path, "dataset_info.json")) or os.path.isfile(os.path.join(path, "state.json")):
+                    print(f"Loading dataset '{k}' from local path: {path}")
+                    ds = datasets.load_from_disk(path)
+                else:
+                    print(f"Loading multiple datasets '{k}' from local path: {path}")
+                    parts = [datasets.load_from_disk(os.path.join(path, s)) for s in sorted(os.listdir(path))
+                                if os.path.isdir(os.path.join(path, s))]
+                    ds = datasets.concatenate_datasets(parts) 
+                
+                # for subset in os.listdir(path):
+                #     if os.path.isdir(os.path.join(path, subset)):
+                #         temp_ds = datasets.load_from_disk(os.path.join(path, subset))
+                #         datasets_from_dir.append(temp_ds)
+                #     else:
+                #         print(f"Loading dataset '{k}' from local path: {path}")
+                #         ds = datasets.load_from_disk(path)
+                #         break
+                # if datasets_from_dir:
+                #     print(f"Loading multiple datasets '{k}' from local path: {path}")
+                #     ds = datasets.concatenate_datasets(datasets_from_dir)
+            
+                # ds = datasets.load_from_disk(path)
             else:
                 # treat as HF dataset id; support "dataset:subset" notation
                 if ':' in path and not path.startswith('/'):
@@ -731,9 +842,30 @@ def load_from_config(ds_type, config_datasets, hf_dataset_path=None, tokenizer=N
                         ds = datasets.load_dataset(path, split=split, num_proc=2)
                     else:
                         ds = datasets.load_dataset(path, num_proc=2)
+        if datasets_from_dir:
+            # merge datasets from directory into one
+            ds = datasets.concatenate_datasets(datasets_from_dir)
+
         ds = _apply_common_filters(ds, tokenizer=tokenizer, do_filter=do_filter)
         loaded_datasets[k] = ds
-    return loaded_datasets
+        weights[k] = weight
+    
+    if return_weights: 
+        return loaded_datasets, weights
+    else:
+        return loaded_datasets
+
+def load_sampler(dset_train_t, weights, train_text_data):
+    if len(weights) == 0:
+        return None
+    sample_weights = []
+    for name, subset in dset_train_t.items():
+        weight = float(weights[name])
+        if len(subset):
+            sample_weights.extend([weight / len(subset)] * len(subset))
+    
+    sampler = torch.utils.data.WeightedRandomSampler(sample_weights, num_samples=len(train_text_data), replacement=True)
+    return sampler
 
 class CollateFnSpeech:
     def __init__(self, tokenizer=None):
@@ -769,6 +901,7 @@ class CollateFnSpeech:
                 "labels": labels,
                 "labels_len": labels_len
                 }
+
     
 class CollateFnText:
     def __init__(self, tokenizer=None):

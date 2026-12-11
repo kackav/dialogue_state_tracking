@@ -1,5 +1,5 @@
 import os
-import shutil
+
 import argparse
 import functools
 import time
@@ -8,7 +8,6 @@ import datetime
 import torch
 import tqdm
 import yaml
-import re
 
 import data
 import models_dst as models
@@ -19,10 +18,9 @@ from torch.utils.tensorboard import SummaryWriter
 
 import accelerate
 import build_model
-from accelerate.utils import InitProcessGroupKwargs, DataLoaderConfiguration
+from accelerate.utils import InitProcessGroupKwargs
 from datetime import timedelta
-from peft import get_peft_model, LoraConfig, PeftModel
-from transformers import BitsAndBytesConfig
+
 try:
     import flash_attn
     print(f'Using flash_attn version {flash_attn.__version__}')
@@ -194,9 +192,11 @@ def main():
     
     parser.add_argument('--augment', action='store_true', default=False, help='use data augmentation for audio input, settings in augment.yaml')
     parser.add_argument('--use_ontology', action='store_true', default=False, help='use ontology information for training')
+    
+    parser.add_argument('--use_dataset_weighting', action='store_true', default=False, help='use dataset weighting for training, must be as key in datasets_config')
     parser.add_argument('--use_kv_cache', action='store_true', default=False, help='use kv cache, swap context and audio for faster inference')
     parser.add_argument('--normalize_trans', action='store_true', help='normalize to literal numbers transcripts and context')
-            
+    
     
     args = parser.parse_args()
     torch.set_float32_matmul_precision('high')
@@ -226,11 +226,6 @@ def main():
     for arg in vars(args):
         accelerator.print(f'{arg}: {getattr(args, arg)}')
         input_args[f'{arg}'] = f'{getattr(args, arg)}'
-    
-    if args.use_ontology:
-        shutil.copy(args.ontology_config, os.path.join(args.output_dir, "ontology_config.yaml"))
-    if args.augment and args.augment_config:
-        shutil.copy(args.augment_config, os.path.join(args.output_dir, "augment_config.yaml"))
     
     model_config = yaml.load(open(args.model_config), Loader=yaml.FullLoader)
     model, tokenizer, lora_config, lm_config, best_slot_k_f1, all_metrics = build_model.main(
@@ -278,16 +273,23 @@ def main():
     
     # accelerator.wait_for_everyone()
     with accelerator.main_process_first():
+
         dset_train_s = data.load_from_config('train', datasets_config, hf_dataset_path, tokenizer,
-                                                    accelerator=accelerator, do_filter=True)
+                                                    accelerator=accelerator, do_filter=True, return_weights=False)
+                    
         if args.text_input:    
-            dset_train_t = data.load_from_config('text_train', datasets_config, hf_dataset_path, tokenizer,
-                                                        accelerator=accelerator, do_filter=True)
+            if args.use_dataset_weighting:
+                dset_train_t, weights = data.load_from_config('text_train', datasets_config, hf_dataset_path, tokenizer,
+                                                        accelerator=accelerator, do_filter=True, return_weights=True)
+            else:
+                dset_train_t = data.load_from_config('text_train', datasets_config, hf_dataset_path, tokenizer,
+                                                        accelerator=accelerator, do_filter=True, return_weights=False)
         dset_valid = data.load_from_config('validation', datasets_config, hf_dataset_path, tokenizer,
-                                                accelerator=accelerator, do_filter=True) # dictonary ["commonvoice": ..., "librispeech": ... etc]
+                                                accelerator=accelerator, do_filter=True, return_weights=False) # dictonary ["commonvoice": ..., "librispeech": ... etc]
 
     if args.use_ontology:
         train_asr_ontology = data.build_ontology(dset_train_s, args.ontology_config)
+        yaml.dump(train_asr_ontology['cfg'], open(os.path.join(args.output_dir, "ontology_config.yaml"), "w"))
     else:
         train_asr_ontology = None
     train_asr_data = data.DialogDatasetHF(dset_train_s, tokenizer, bos_token, ontology=train_asr_ontology)
@@ -298,6 +300,8 @@ def main():
         else:
             train_text_ontology = None
         train_text_data = data.TextDialogDatasetHF(dset_train_t, tokenizer, bos_token, ontology=train_text_ontology, augment_config=args.augment_config if args.augment else None)
+        if args.augment:
+            yaml.dump(train_text_data.augment_config, open(os.path.join(args.output_dir, "augment_config.yaml"), "w"))
         
     val_subsets = {}
     for k, v in dset_valid.items():
@@ -334,9 +338,14 @@ def main():
      
     if args.text_input:
         collate_fn_text = data.CollateFnDialogText(tokenizer=tokenizer)#, max_len = args.max_len)
+        if args.use_dataset_weighting:
+            sampler = data.load_sampler(dset_train_t, weights, train_text_data)
+        else:
+            sampler = None
         train_text_loader = torch.utils.data.DataLoader(train_text_data, batch_size=args.per_device_train_text_batch_size,
                                                collate_fn=collate_fn_text,
-                                               shuffle=True,
+                                               sampler = sampler,
+                                               shuffle=sampler is None,
                                                num_workers=args.dataloader_num_workers, prefetch_factor=4, pin_memory= True, persistent_workers=True)                                    
     
     validation_loaders = {}
