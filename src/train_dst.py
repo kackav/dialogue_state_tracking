@@ -286,9 +286,18 @@ def main():
                                                         accelerator=accelerator, do_filter=True, return_weights=False)
         dset_valid = data.load_from_config('validation', datasets_config, hf_dataset_path, tokenizer,
                                                 accelerator=accelerator, do_filter=True, return_weights=False) # dictonary ["commonvoice": ..., "librispeech": ... etc]
-
+    if args.resume:
+        ontology_config = os.path.join(args.output_dir, "ontology_config.yaml")
+        augment_config = os.path.join(args.output_dir, "augment_config.yaml")
+    elif args.pretrained_dir:
+        ontology_config = os.path.join(args.pretrained_dir, "ontology_config.yaml")
+        augment_config = os.path.join(args.pretrained_dir, "augment_config.yaml")
+    else:
+        ontology_config = args.ontology_config
+        augment_config = args.augment_config
+    
     if args.use_ontology:
-        train_asr_ontology = data.build_ontology(dset_train_s, args.ontology_config)
+        train_asr_ontology = data.build_ontology(dset_train_s, ontology_config)
         yaml.dump(train_asr_ontology['cfg'], open(os.path.join(args.output_dir, "ontology_config.yaml"), "w"))
     else:
         train_asr_ontology = None
@@ -296,17 +305,18 @@ def main():
     
     if args.text_input:
         if args.use_ontology:
-            train_text_ontology = data.build_ontology(dset_train_t,  args.ontology_config)
+            train_text_ontology = data.build_ontology(dset_train_t,  ontology_config)
         else:
             train_text_ontology = None
-        train_text_data = data.TextDialogDatasetHF(dset_train_t, tokenizer, bos_token, ontology=train_text_ontology, augment_config=args.augment_config if args.augment else None)
+        train_text_data = data.TextDialogDatasetHF(dset_train_t, tokenizer, bos_token, ontology=train_text_ontology, augment_config=augment_config if args.augment else None)
         if args.augment:
             yaml.dump(train_text_data.augment_config, open(os.path.join(args.output_dir, "augment_config.yaml"), "w"))
         
+
     val_subsets = {}
     for k, v in dset_valid.items():
         if args.use_ontology:
-            val_ontology = data.build_ontology(v,  args.ontology_config)
+            val_ontology = data.build_ontology(v,  ontology_config)
             # val_ontology = train_asr_ontology
         else:
             val_ontology = None
@@ -397,7 +407,7 @@ def main():
                     current_step += 1
                     if current_step == start_step:
                         train_text_loader.dataset.is_fake = False
-                        train_text_loader = iter(train_text_loader)
+                        train_text_loader_iter = iter(train_text_loader)
                         found = True
                         break
                 if found:
